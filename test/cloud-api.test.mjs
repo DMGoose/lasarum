@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {lookupPayload,speechPayload,speechInstructions,validateLookup,pcmWav,openRouter} from '../supabase/functions/_shared/ai.mjs';
 import {speechResponse} from '../public/cloud-api.js';
 test('cloud adapters preserve the chosen models and Swedish pronunciation instructions',()=>{
- const lookup=lookupPayload({text:'glass',context:'Jag äter glass.',language:'en'});assert.equal(lookup.model,'nvidia/nemotron-3.5-lightning:free');assert.match(lookup.messages[0].content,/English/);
+ const lookup=lookupPayload({text:'glass',context:'Jag äter glass.',language:'en'});assert.equal(lookup.model,'mistralai/mistral-small-24b-instruct-2501');assert.match(lookup.messages[0].content,/English/);
  const speech=speechPayload({model:'heygen/heygen-voice-1-turbo',voice:'nadine',text:'glass',context:'Jag äter glass.'});assert.match(speech.instructions,/svenska \(sv-SE\)/);assert.match(speech.instructions,/Läs INTE upp kontextmeningen/);assert.equal(speech.input,'glass');
  assert.throws(()=>speechPayload({...speech,text:'a'.repeat(2801)}),/Invalid speech text/);assert.throws(()=>validateLookup('not json','en'),/valid JSON/);
 });

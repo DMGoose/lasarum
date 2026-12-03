@@ -81,7 +81,7 @@ test('isolated Swedish homographs use sentence context without reading the conte
 });
 test('lookup validates model output and keys cached meanings by sentence and language',async t=>{
  let calls=0;
- const app=await setup(t,{apiKey:'test-key',request:async()=>{calls++;return Response.json({choices:[{message:{content:JSON.stringify({translation:'like',lemma:'tycka om',grammar:'verb',explanation:'A phrase expressing preference.',example:'Jag tycker om kaffe.'})}}]});}});
+ const app=await setup(t,{apiKey:'test-key',request:async(_url,options)=>{calls++;const chinese=JSON.parse(options.body).messages[0].content.includes('in Chinese.');return Response.json({choices:[{message:{content:JSON.stringify({translation:chinese?'喜欢':'like',lemma:'tycka om',grammar:chinese?'动词短语':'verb',explanation:chinese?'表达喜好。':'A phrase expressing preference.',example:'Jag tycker om kaffe.'})}}]});}});
  const data={text:'tycker om',context:'Jag tycker om att läsa.',language:'en'};
  assert.equal((await app.post('/api/lookup',data)).status,200);
  const repeated=await (await app.post('/api/lookup',data)).json();assert.equal(repeated.cached,true);assert.equal(calls,1);

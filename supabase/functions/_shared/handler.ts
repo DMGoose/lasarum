@@ -1,5 +1,5 @@
 import {createClient} from 'npm:@supabase/supabase-js@2';
-import {TEXT_MODEL,SPEECH_RATE,lookupPayload,validateLookup,speechPayload,pcmWav,openRouter,problem,string} from './ai.mjs';
+import {TEXT_MODEL,SPEECH_RATE,lookupPayload,lookupResult,validateLookup,speechPayload,pcmWav,openRouter,problem,string} from './ai.mjs';
 import {fetchPublicArticle} from './import-url.mjs';
 const env=(name:string)=>Deno.env.get(name)||'';
 const apiKey=()=>{try{const keys=JSON.parse(env('SUPABASE_PUBLISHABLE_KEYS')||'{}');return Object.values(keys)[0] as string||env('SUPABASE_ANON_KEY');}catch{return env('SUPABASE_ANON_KEY');}};
@@ -35,8 +35,8 @@ export function handler(action:string){return async(request:Request)=>{
    const data=await body(request),start=performance.now();
    if(action==='import-url')return json(200,await fetchPublicArticle(string(data.url,'webpage URL',4000)));
    if(action==='lookup'){
-     const response=await openRouter('/chat/completions',lookupPayload(data),{key:env('OPENROUTER_API_KEY')}),raw=await response.json();
-     return json(200,{...validateLookup(raw.choices?.[0]?.message?.content||'',data.language),source:'live',model:TEXT_MODEL,elapsedMs:Math.round(performance.now()-start),cached:false});
+     const result=await lookupResult(data,{complete:async payload=>(await openRouter('/chat/completions',payload,{key:env('OPENROUTER_API_KEY')})).json()});
+     return json(200,{...result.answer,source:'live',model:TEXT_MODEL,elapsedMs:Math.round(performance.now()-start),cached:false});
    }
    if(action==='speech'){
      const payload=speechPayload(data),digest=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(payload)))),hash=Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
