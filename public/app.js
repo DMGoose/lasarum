@@ -4,7 +4,7 @@ import {tokenize, rangeSelection, addVisible, upsertEntry, removeLookup, createL
 import {CloudRuntime,cloudEnabled} from './cloud-runtime.js';
 import {cloudRequest,speechResponse} from './cloud-api.js';
 import {emptySnapshot,validateBackup,mergeBackup} from './sync-core.js';
-import {importDocuments,splitChapters,paginateSentences,restoredPage,pageSpeechText,libraryGroups,MAX_TXT_BYTES} from './reading.js';
+import {importDocuments,splitChapters,paginateSentences,restoredPage,pageSpeechText,libraryGroups,MAX_TXT_BYTES,ReadingHighlights} from './reading.js';
 import {LocalDatabase} from './local-db.js';
 import {LocalDictionary,dictionaryMetadata} from './dictionary.js';
 import {AudioCache} from './audio-cache.js';
@@ -29,7 +29,8 @@ let currentPage=restoredPage(readerPages,readingProgress[currentDocument?.id||'s
 const deviceDB=cloudEnabled?null:new LocalDatabase();
 let cloudRuntime=null,backupDraft=null,applyingRemote=false,pendingLocalSaves=0,deferredRemote=false,lastAppSnapshot=null;
 $('#workspace').hidden=true;if(cloudEnabled)$('#auth-gate').hidden=false;
-let visible = [], active = null, config = {}, requestId = 0, toastTimer;
+const readingHighlights=new ReadingHighlights();
+let visible = readingHighlights.restore(currentDocument?.id||'sample',entries,readerPages.flat()), active = null, config = {}, requestId = 0, toastTimer;
 let returnFocus = null;
 let dragStart = null, suppressClick = false;
 const lookupTracker = createLookupTracker(), pendingLookups = new Map();
@@ -201,11 +202,12 @@ function articleMetadata() {
  $('#back-library').hidden=!currentDocument;updateReadingNavigation();
 }
 function setReaderArticle(document,{pageIndex}={}) {
+ readingHighlights.remember(currentDocument?.id||'sample',visible);
  clearTimeout(progressTimer);stopReaderSpeech();++requestId;
  for(const id of pendingLookups.keys())lookupTracker.cancel(id);pendingLookups.clear();
  currentDocument=document;readerPages=paginateSentences(document?articleSentences(document.text,document.id):sampleSentences);
  currentPage=pageIndex===undefined?restoredPage(readerPages,readingProgress[document?.id||'sample']):Math.max(0,Math.min(readerPages.length-1,pageIndex));sentences=readerPages[currentPage];
- visible=[];active=null;tapLookup.cancel();returnFocus=null;
+ visible=readingHighlights.restore(currentDocument?.id||'sample',entries,readerPages.flat());active=null;tapLookup.cancel();returnFocus=null;
  $('#lookup-origin').textContent='Word details';$('#detail-content').innerHTML='<div class="empty-detail"><p>Select a word to translate.</p></div>';
  articleMetadata();renderReader();
 }
@@ -347,7 +349,7 @@ function renderReader() {
  $('#reading-text').innerHTML=html+'</p>';
  if(focusTarget)document.querySelector(focusTarget)?.focus({preventScroll:true});
 }
-$('#clear').onclick=()=>{visible=[];tapLookup.cancel();renderReader();toast('Translations cleared. Your saved words are still available.');};
+$('#clear').onclick=()=>{const ids=new Set(sentences.map(sentence=>sentence.id));visible=visible.filter(item=>!ids.has(item.sentenceId));readingHighlights.remember(currentDocument?.id||'sample',visible);tapLookup.cancel();renderReader();toast('Translations cleared. Your saved words are still available.');};
 $('#font-size').onclick=()=>$('#reading-text').classList.toggle('large');
 function handleWord(word){
  const sentenceId=word.dataset.sentence,index=Number(word.dataset.index);
@@ -410,8 +412,8 @@ async function lookup(selection, force=false){
    }});
    if(!lookupTracker.isCurrent(selection.id,token))return;
    const entry={...selection,...result,id:selection.id,language,documentId:currentDocument?.id||'sample',documentTitle:currentDocument?.title||'En sida i taget'};
-   entries=upsertEntry(entries,entry);await persist();updateCount();
-   visible=addVisible(visible,{...selection,translation:result.translation});renderReader();
+   entries=upsertEntry(entries,entry);visible=addVisible(visible,{...selection,translation:result.translation});renderReader();await persist();updateCount();
+   if(!lookupTracker.isCurrent(selection.id,token))return;
    if(id===requestId){renderDetail(entries.find(item=>item.id===selection.id));void speakInReader(selection.text,selection.id,selection.context);}
  }catch(err){if(id===requestId&&lookupTracker.isCurrent(selection.id,token)){$('#detail-content').innerHTML=`<div class="detail"><h3>${escape(selection.text)}</h3><p class="error">${escape(err.message)}</p><button id="retry-lookup">Try again</button></div>`;$('#retry-lookup').onclick=()=>lookup(selection,force);}}
  finally{if(lookupTracker.isCurrent(selection.id,token))pendingLookups.delete(selection.id);}
@@ -588,15 +590,16 @@ function applyCloudSnapshot(value,{preserveActive=true}={}){
  const restore=preserveActive&&!$('#reader-view').hidden?holdReaderViewport():null;
  applyingRemote=true;
  const oldDocument=currentDocument,oldPage=currentPage,oldSentenceText=pageSpeechText(sentences);
+ if(!$('#workspace').hidden)readingHighlights.remember(oldDocument?.id||'sample',visible);
  entries=value.entries||[];library=value.library||[];evaluation=value.evaluation||emptySnapshot().evaluation;readingProgress=value.readingProgress||{};
  currentDocument=library.find(item=>item.id===value.currentDocumentId&&!item.deletedAt)||null;
  // Never jump to a different article in the middle of reading because another device opened it.
  if(preserveActive&&oldDocument&&library.some(item=>item.id===oldDocument.id&&!item.deletedAt)&&!$('#reader-view').hidden)currentDocument=library.find(item=>item.id===oldDocument.id);
  readerPages=paginateSentences(currentDocument?articleSentences(currentDocument.text,currentDocument.id):sampleSentences);
  currentPage=preserveActive&&oldDocument?.id===currentDocument?.id&&!$('#reader-view').hidden?Math.min(oldPage,readerPages.length-1):restoredPage(readerPages,readingProgress[currentDocument?.id||'sample']);sentences=readerPages[currentPage];
- visible=visible.filter(item=>entries.some(entry=>entry.id===item.id));
+ visible=readingHighlights.restore(currentDocument?.id||'sample',entries,readerPages.flat());
  if(active&&!entries.some(entry=>entry.id===active.id)&&!pendingLookups.has(active.id)){active=null;closeDetails();$('#detail-content').innerHTML='<div class="empty-detail">Choose a word to explore its meaning.</div>';}
- if(oldSentenceText!==sentences.map(s=>s.text).join(' ')){visible=[];active=null;tapLookup.cancel();stopReaderSpeech();}
+ if(oldSentenceText!==pageSpeechText(sentences)){active=null;tapLookup.cancel();stopReaderSpeech();}
  articleMetadata();renderReader();updateCount();
  if(!$('#library-view').hidden)renderLibrary();
  const noteFocused=document.activeElement?.matches('[data-vocab-note]');
@@ -639,7 +642,7 @@ if(cloudEnabled){
  $('#account-controls').hidden=false;$('#local-mode-label').hidden=true;$('.backup-menu>summary').textContent='Account';
  cloudRuntime=new CloudRuntime({onSnapshot:applyCloudSnapshot,onStatus:syncStatus,onAccess:(user,message)=>{
    $('#workspace').hidden=!user;$('#auth-gate').hidden=!!user;$('#sign-out').hidden=!user;$('#sync-now').hidden=!user;$('#export-backup').disabled=!user;$('#import-backup').disabled=!user;$('#account-email').textContent=user?.email||'';$('#auth-message').textContent=message||'Sign in with the Google account approved for your private reading room.';
-   if(!user){document.body.classList.remove('practice-mode');tapLookup.cancel();practiceUI.reset();readingAI.clear();stopReaderSpeech();++requestId;for(const id of pendingLookups.keys())lookupTracker.cancel(id);pendingLookups.clear();backupDraft=null;$('#backup-preview').hidden=true;$('#backup-summary').textContent='';$('#sync-conflicts').replaceChildren();$('#conflict-panel').hidden=true;$('#sync-state').textContent='Sign in to sync';expandedWords.clear();vocabularyAI.clear();entries=[];library=[];evaluation=emptySnapshot().evaluation;readingProgress={};currentDocument=null;readerPages=paginateSentences(sampleSentences);currentPage=0;sentences=readerPages[0];visible=[];active=null;articleMetadata();renderReader();updateCount();$('#vocabulary-list').replaceChildren();$('#library-list').replaceChildren();config={};lastAppSnapshot=snapshot();}
+   if(!user){readingHighlights.clear();document.body.classList.remove('practice-mode');tapLookup.cancel();practiceUI.reset();readingAI.clear();stopReaderSpeech();++requestId;for(const id of pendingLookups.keys())lookupTracker.cancel(id);pendingLookups.clear();backupDraft=null;$('#backup-preview').hidden=true;$('#backup-summary').textContent='';$('#sync-conflicts').replaceChildren();$('#conflict-panel').hidden=true;$('#sync-state').textContent='Sign in to sync';expandedWords.clear();vocabularyAI.clear();entries=[];library=[];evaluation=emptySnapshot().evaluation;readingProgress={};currentDocument=null;readerPages=paginateSentences(sampleSentences);currentPage=0;sentences=readerPages[0];visible=[];active=null;articleMetadata();renderReader();updateCount();$('#vocabulary-list').replaceChildren();$('#library-list').replaceChildren();config={};lastAppSnapshot=snapshot();}
    else void loadConnection();
  }});
  void cloudRuntime.start().catch(error=>$('#auth-message').textContent=error.message);

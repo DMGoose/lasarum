@@ -36,15 +36,37 @@ export class AudioCache{
      for(const [key,value] of [...this.memory].reverse()){total+=value.size;if(total>this.maxBytes)this.memory.delete(key);}
    }
  }
+ async remove(key){
+   this.memory.delete(key);
+   try{const db=await this.open();await new Promise((resolve,reject)=>{const tx=db.transaction('audio','readwrite');tx.objectStore('audio').delete(key);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});}catch{/* A fresh response can still play if storage is unavailable. */}
+ }
  async response(data,{account='local-device',signal,fetchAudio}={}){
    const check=()=>{if(signal?.aborted)throw signal.reason||new DOMException('Cancelled','AbortError');};check();
    const key=await this.key(data,account),cached=await this.read(key);check();
-   if(cached){await this.save({...cached,lastUsed:Date.now()});check();return new Response(cached.blob,{headers:{'Content-Type':'audio/wav','X-Audio-Cache':'hit','X-Device-Audio-Cache':'hit','X-Elapsed-Ms':'0'}});}
+   const record=(bytes,type,source)=>({key,bytes:bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),contentType:type,source:source||'ai',size:bytes.byteLength,lastUsed:Date.now()});
+   if(cached){
+     try{
+       // Older records contain file-backed Blobs which can become unreadable.
+       // Materialize and validate them before returning a response to the player.
+       const bytes=cached.bytes?new Uint8Array(cached.bytes):new Uint8Array(await cached.blob.arrayBuffer());check();
+       const type=audioType(bytes,cached.contentType||cached.blob?.type||'audio/wav');
+       await this.save(record(bytes,type,cached.source));check();
+       return new Response(bytes,{headers:{'Content-Type':type,'X-Audio-Source':cached.source||'ai','X-Audio-Cache':'hit','X-Device-Audio-Cache':'hit','X-Elapsed-Ms':'0'}});
+     }catch(error){check();await this.remove(key);check();}
+   }
    const response=await fetchAudio();check();if(!response.ok)throw new Error('The speech service could not generate audio.');
-   const blob=await response.blob();check();const header=new Uint8Array(await blob.slice(0,44).arrayBuffer()),decode=bytes=>new TextDecoder().decode(bytes);
-   if(blob.size<=44||decode(header.slice(0,4))!=='RIFF'||decode(header.slice(8,12))!=='WAVE'||decode(header.slice(36,40))!=='data')throw new Error('The speech service returned invalid audio.');
-   await this.save({key,blob,size:blob.size,lastUsed:Date.now()});check();
-   const headers=new Headers(response.headers);headers.set('X-Device-Audio-Cache','miss');return new Response(blob,{headers});
+   const bytes=new Uint8Array(await response.arrayBuffer());check();
+   const type=audioType(bytes,response.headers.get('content-type')||'audio/wav');
+   // Persist owned bytes, never a Blob reference tied to a browser backing file.
+   await this.save(record(bytes,type,response.headers.get('x-audio-source')));check();
+   const headers=new Headers(response.headers);headers.set('Content-Type',type);headers.set('X-Device-Audio-Cache','miss');return new Response(bytes,{headers});
  }
  close(){this.db?.close();this.db=null;this.opening=null;}
+}
+function audioType(bytes,type){
+ const decode=value=>new TextDecoder().decode(value),header=bytes.subarray(0,44);
+ const wav=bytes.length>44&&decode(header.subarray(0,4))==='RIFF'&&decode(header.subarray(8,12))==='WAVE'&&decode(header.subarray(36,40))==='data'&&new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).getUint32(40,true)<=bytes.length-44;
+ const mp3=type.split(';')[0]==='audio/mpeg'&&bytes.length>3&&(decode(header.subarray(0,3))==='ID3'||header[0]===255&&(header[1]&224)===224);
+ if(!wav&&!mp3)throw new Error('The speech service returned invalid audio.');
+ return mp3?'audio/mpeg':'audio/wav';
 }

@@ -1,4 +1,26 @@
 import {cleanArticleText,articleSentences} from './library.js';
+import {rangeSelection,addVisible} from './core.js';
+// Keep display choices for each article while saved vocabulary remains authoritative.
+export class ReadingHighlights {
+ constructor(){this.documents=new Map();}
+ remember(documentId,visible){this.documents.set(documentId,visible.map(item=>({...item})));}
+ restore(documentId,entries,sentences){
+   const saved=new Map(entries.map(entry=>[entry.id,entry])),bySentence=new Map(sentences.map(sentence=>[sentence.id,sentence]));
+   const candidates=this.documents.has(documentId)?this.documents.get(documentId):entries;
+   let visible=[];
+   for(const candidate of candidates){
+     const entry=saved.get(candidate.id),sentence=entry&&bySentence.get(entry.sentenceId);
+     if(!sentence||entry.documentId&&entry.documentId!==documentId||entry.context!==sentence.text)continue;
+     try{
+       const selection=rangeSelection([sentence],entry.sentenceId,entry.start,entry.end);
+       if(selection.id!==entry.id||selection.text!==entry.text)continue;
+       visible=addVisible(visible,{...selection,translation:entry.translation});
+     }catch{/* Stale sentence IDs/word offsets must never mark different text. */}
+   }
+   return visible;
+ }
+ clear(){this.documents.clear();}
+}
 export const CHAPTER_CHARS=12000;
 export const PAGE_CHARS=700;
 export const MAX_TXT_BYTES=20*1024*1024;
